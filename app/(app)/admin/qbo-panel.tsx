@@ -59,7 +59,7 @@ export function QboPanel({ configured, appEnvironment, status, flash }: QboPanel
 
       {!status.connected ? (
         <p className="text-sm">
-          <strong>Not connected.</strong> Connect once with a QuickBooks admin login for Kogler Inc's company file. Viewers never
+          <strong>Not connected.</strong> Connect once with a QuickBooks admin login for Kogler Inc&apos;s company file. Viewers never
           need QuickBooks access.
         </p>
       ) : (

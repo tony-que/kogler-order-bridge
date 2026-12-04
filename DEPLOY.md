@@ -12,8 +12,12 @@ only into Vercel's environment variables.
 1. Vercel → **Add New → Project → Import** `tony-que/kogler-order-bridge`.
    Framework: Next.js (detected). Leave the build command at its default.
    Node.js version **22.x** (Settings → General).
-2. **Storage → Neon** → create a database and connect it to this project (all
-   environments). It sets `DATABASE_URL` and `DATABASE_URL_UNPOOLED`.
+2. **Storage → Create Database → Neon** → a **new** database for the bridge →
+   connect it to this project (all environments) with the **connection name
+   `BRIDGE`**. That sets `BRIDGE_DATABASE_URL` and `BRIDGE_DATABASE_URL_UNPOOLED`.
+   On Vercel the bridge uses only these and ignores any `DATABASE_URL` (the
+   team's shared one belongs to Remedium Cockpit), so it can never touch
+   Remedium's database.
 3. Add the variables in section 2, then **Redeploy**.
 
 `<APP>` below means the site's address, e.g. `https://kogler-order-bridge.vercel.app`.
@@ -22,6 +26,7 @@ only into Vercel's environment variables.
 
 | Variable | Value |
 | --- | --- |
+| `BRIDGE_DATABASE_URL`, `BRIDGE_DATABASE_URL_UNPOOLED` | set by the Neon connection named `BRIDGE` (section 1) |
 | `AUTH_SECRET` | `openssl rand -base64 32` |
 | `AUTH_URL` | `<APP>` |
 | `ADMIN_EMAIL` | your email (the first admin) |

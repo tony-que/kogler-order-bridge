@@ -21,6 +21,7 @@ export default defineConfig({
     timeout: 120_000,
     env: {
       DATABASE_URL: DB,
+      BRIDGE_DATABASE_URL: "",
       AUTH_URL: `http://localhost:${PORT}`,
       AUTH_DEV_LOGIN: "true",
       // Keep the smoke test away from real QuickBooks, Odoo and email.

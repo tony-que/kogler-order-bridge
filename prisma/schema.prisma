@@ -1,0 +1,244 @@
+// Data model for the Kogler order bridge. See SPEC.md.
+//
+// Conventions
+// - Money is numeric(14,2) and quantities numeric(12,2), never floating point.
+// - Table and column names are snake_case in Postgres; Prisma fields are camelCase.
+// - The one-running-run lock is written in SQL in the migration.
+
+generator client {
+  provider = "prisma-client"
+  output   = "../lib/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// ---------------------------------------------------------------------------
+// The bridge: Kogler Inc purchase orders (QuickBooks) → Kogler Industries sales orders (Odoo)
+// ---------------------------------------------------------------------------
+
+enum BridgeMode {
+  /// Shows what would be entered in Odoo; enters nothing.
+  dry_run
+  /// Creates and confirms sales orders in Odoo.
+  live
+
+  @@map("bridge_mode")
+}
+
+/// The bridge's settings (id is always 1), changed on the admin page.
+model BridgeSettings {
+  id            Int        @id @default(1)
+  mode          BridgeMode @default(dry_run)
+  /// Only POs dated on or after this day are picked up.
+  goLiveDate    DateTime   @map("go_live_date") @db.Date
+  /// The vendor on Kogler Inc's POs, matched by name (case and spacing ignored).
+  vendorName    String     @default("Kogler Industries") @map("vendor_name")
+  /// The Kogler Inc customer (res.partner id) in Odoo. Nothing runs until it's set.
+  odooPartnerId Int?       @map("odoo_partner_id")
+  /// Its name in Odoo when it was set, shown on the admin page.
+  odooPartnerName String?  @map("odoo_partner_name")
+  updatedBy     String     @map("updated_by")
+  updatedAt     DateTime   @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@map("bridge_settings")
+}
+
+enum RunStatus {
+  running
+  succeeded
+  failed
+
+  @@map("run_status")
+}
+
+/// One pass over Kogler Inc's POs. At most one runs at a time (partial unique index on status = 'running').
+model BridgeRun {
+  id          BigInt     @id @default(autoincrement())
+  trigger     String
+  mode        BridgeMode
+  status      RunStatus  @default(running)
+  startedAt   DateTime   @default(now()) @map("started_at") @db.Timestamptz(3)
+  finishedAt  DateTime?  @map("finished_at") @db.Timestamptz(3)
+  posSeen     Int        @default(0) @map("pos_seen")
+  ordersCreated Int      @default(0) @map("orders_created")
+  needsAttention Int     @default(0) @map("needs_attention")
+  note        String?
+  error       String?
+
+  @@index([startedAt])
+  @@map("bridge_runs")
+}
+
+enum OrderStatus {
+  /// Dry run: this is what would be entered.
+  dry_run
+  /// Entered and confirmed in Odoo.
+  confirmed
+  /// Not entered: something has to be fixed first (see issues). Checked again every run.
+  needs_attention
+  /// Created in Odoo but confirming it failed: it's a quotation there. Retried every run.
+  not_confirmed
+  /// The PO changed after its order was confirmed; the Odoo order was left alone.
+  changed_after_confirm
+  /// The PO was deleted in QuickBooks after its order was confirmed.
+  deleted_after_confirm
+  /// An admin chose to skip this PO.
+  ignored
+
+  @@map("order_status")
+}
+
+/// One Kogler Inc PO and what the bridge did with it.
+model BridgeOrder {
+  poQboId        String      @id @map("po_qbo_id")
+  docNumber      String      @map("doc_number")
+  poDate         DateTime    @map("po_date") @db.Date
+  expectedDate   DateTime?   @map("expected_date") @db.Date
+  status         OrderStatus
+  /// Fingerprint of the PO's product lines, to notice changes after confirmation.
+  poHash         String      @map("po_hash")
+  odooOrderId    Int?        @map("odoo_order_id")
+  odooOrderName  String?     @map("odoo_order_name")
+  /// What stops it from being entered (empty when nothing does).
+  issues         Json        @default("[]")
+  /// Information only, e.g. price differences between the PO and Odoo.
+  notes          Json        @default("[]")
+  /// [{ sku, name, qty, poPrice, odooPrice }]
+  lines          Json        @default("[]")
+  poTotal        Decimal?    @map("po_total") @db.Decimal(14, 2)
+  odooTotal      Decimal?    @map("odoo_total") @db.Decimal(14, 2)
+  /// Set when someone marks a flagged order as handled.
+  handledBy      String?     @map("handled_by")
+  handledAt      DateTime?   @map("handled_at") @db.Timestamptz(3)
+  firstSeenAt    DateTime    @default(now()) @map("first_seen_at") @db.Timestamptz(3)
+  updatedAt      DateTime    @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@index([status])
+  @@index([poDate])
+  @@map("bridge_orders")
+}
+
+// ---------------------------------------------------------------------------
+// Access, QuickBooks connection, audit
+// ---------------------------------------------------------------------------
+
+enum Role {
+  admin
+  viewer
+
+  @@map("role")
+}
+
+/// Who may sign in. Emails are stored lowercase (enforced by a CHECK).
+model AllowedUser {
+  email     String   @id
+  role      Role     @default(viewer)
+  addedBy   String   @map("added_by")
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@map("allowed_users")
+}
+
+/// The single company-level QuickBooks connection (id is always 1).
+/// Tokens are AES-256-GCM ciphertext; they are never sent to the browser.
+model QboConnection {
+  id                    Int       @id @default(1)
+  realmId               String    @map("realm_id")
+  /// "sandbox" or "production": a connection only works with the matching keys.
+  environment           String
+  /// CompanyInfo.CompanyName at connect time, shown on the admin page.
+  companyName           String?   @map("company_name")
+  accessTokenEnc        String    @map("access_token_enc")
+  refreshTokenEnc       String    @map("refresh_token_enc")
+  accessTokenExpiresAt  DateTime  @map("access_token_expires_at") @db.Timestamptz(3)
+  refreshTokenExpiresAt DateTime  @map("refresh_token_expires_at") @db.Timestamptz(3)
+  /// Last successful token refresh, and the last refresh failure (cleared on success).
+  lastRefreshedAt       DateTime? @map("last_refreshed_at") @db.Timestamptz(3)
+  lastRefreshError      String?   @map("last_refresh_error")
+  connectedBy           String    @map("connected_by")
+  connectedAt           DateTime  @default(now()) @map("connected_at") @db.Timestamptz(3)
+  updatedAt             DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@map("qbo_connection")
+}
+
+/// Sign-ins, syncs and allow-list changes, kept for 90 days.
+model AuditLog {
+  id     BigInt   @id @default(autoincrement())
+  at     DateTime @default(now()) @db.Timestamptz(3)
+  /// Email of the person, or "cron" / "system".
+  actor  String
+  /// e.g. "sign_in", "sign_in_denied", "sync_started", "allowed_user_added".
+  action String
+  detail Json?
+
+  @@index([at])
+  @@map("audit_log")
+}
+
+// ---------------------------------------------------------------------------
+// Auth.js tables (names and fields as @auth/prisma-adapter expects)
+//
+// Sessions are JWT cookies, so the sessions table stays empty; it exists
+// because the adapter's interface includes it. Microsoft's OAuth tokens are
+// stripped before an account is saved (see lib/auth.ts), so the token columns
+// stay empty too. Roles are NOT stored here: every request looks the email
+// up in allowed_users, so removing someone takes effect immediately.
+// ---------------------------------------------------------------------------
+
+model User {
+  id            String    @id @default(cuid())
+  name          String?
+  email         String?   @unique
+  emailVerified DateTime? @map("email_verified") @db.Timestamptz(3)
+  image         String?
+  createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt     DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  accounts Account[]
+  sessions Session[]
+
+  @@map("users")
+}
+
+model Account {
+  userId            String  @map("user_id")
+  type              String
+  provider          String
+  providerAccountId String  @map("provider_account_id")
+  refresh_token     String?
+  access_token      String?
+  expires_at        Int?
+  token_type        String?
+  scope             String?
+  id_token          String?
+  session_state     String?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([provider, providerAccountId])
+  @@index([userId])
+  @@map("accounts")
+}
+
+model Session {
+  sessionToken String   @unique @map("session_token")
+  userId       String   @map("user_id")
+  expires      DateTime @db.Timestamptz(3)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("sessions")
+}
+
+model VerificationToken {
+  identifier String
+  token      String
+  expires    DateTime @db.Timestamptz(3)
+
+  @@id([identifier, token])
+  @@map("verification_tokens")
+}

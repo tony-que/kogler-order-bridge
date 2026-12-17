@@ -166,3 +166,35 @@ export async function saveSettingsAction(_prev: ActionResult | null, fd: FormDat
     throw e;
   }
 }
+
+// ---------------------------------------------------------------------------
+// Fixing delivery addresses on orders already entered
+// ---------------------------------------------------------------------------
+
+export type DeliveryFixState = ActionResult & { report?: import("@/lib/bridge/fix-delivery").FixReport; applied?: boolean };
+
+async function deliveryFix(apply: boolean): Promise<DeliveryFixState> {
+  const { email: actor } = await requireAdmin();
+  const { fixDeliveryAddresses } = await import("@/lib/bridge/fix-delivery");
+  try {
+    const report = await fixDeliveryAddresses({ actor, apply });
+    const count = (r: string) => report.rows.filter((x) => x.result === r).length;
+    if (apply) revalidatePath("/");
+    const message = apply
+      ? `Fixed ${count("fixed")} order${count("fixed") === 1 ? "" : "s"}${count("failed") ? `; ${count("failed")} failed` : ""}${count("shipped") ? `; ${count("shipped")} already shipped and left alone` : ""}.`
+      : count("will_fix") === 0
+        ? `Nothing to fix: checked ${report.checked} order${report.checked === 1 ? "" : "s"}.`
+        : `${count("will_fix")} order${count("will_fix") === 1 ? "" : "s"} would be changed. Check the list, then press Fix them.`;
+    return { ok: !count("failed"), message, report, applied: apply };
+  } catch (e) {
+    return { ok: false, message: errText(e) };
+  }
+}
+
+export async function previewDeliveryFixAction(): Promise<DeliveryFixState> {
+  return deliveryFix(false);
+}
+
+export async function applyDeliveryFixAction(): Promise<DeliveryFixState> {
+  return deliveryFix(true);
+}

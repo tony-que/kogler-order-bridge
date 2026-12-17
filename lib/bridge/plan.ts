@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { expectedDateOf, type QboPurchaseOrder } from "@/lib/qbo/purchase-orders";
+import { expectedDateOf, shipToOf, type QboPurchaseOrder, type ShipTo } from "@/lib/qbo/purchase-orders";
 
 // Turning one Kogler Inc purchase order into the sales order it should
 // become, and everything that would stop it from being entered. Pure: no
@@ -27,7 +27,13 @@ export interface PlannedPo {
   /** Information only. */
   notes: string[];
   poTotal: number | null;
-  /** Fingerprint of what goes into Odoo: PO number, expected date and product lines. */
+  /** Where the goods go (the PO's ship-to), or null when the PO doesn't say. */
+  shipTo: ShipTo | null;
+  /**
+   * Fingerprint of what goes into Odoo: PO number, expected date and product
+   * lines. The ship-to is left out so that orders confirmed before the bridge
+   * read ship-tos aren't all flagged as changed.
+   */
   hash: string;
 }
 
@@ -97,6 +103,7 @@ export function planPo(po: QboPurchaseOrder): PlannedPo {
     issues,
     notes,
     poTotal: typeof po.TotalAmt === "number" ? po.TotalAmt : null,
+    shipTo: shipToOf(po),
     hash,
   };
 }

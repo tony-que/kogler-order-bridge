@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { planPo, productIssues, productsBySku, skuOf, vendorMatches } from "@/lib/bridge/plan";
-import { expectedDateOf, parseLooseDate } from "@/lib/qbo/purchase-orders";
+import { expectedDateOf, formatShipTo, parseLooseDate, shipToOf } from "@/lib/qbo/purchase-orders";
 
 describe("planPo", () => {
   it("keeps product lines, notes category lines, and flags bad quantities", () => {
@@ -72,5 +72,35 @@ describe("expected date", () => {
     expect(parseLooseDate("Dec 20, 2026")).toBe("2026-12-20");
     expect(expectedDateOf({ Id: "1", CustomField: [{ Name: "ETA", StringValue: "12/20/26" }], DueDate: "2026-12-31" })).toBe("2026-12-20");
     expect(expectedDateOf({ Id: "1", DueDate: "2026-12-31" })).toBe("2026-12-31");
+  });
+});
+
+describe("shipToOf", () => {
+  it("reads a parsed QuickBooks address and drops the repeated customer name", () => {
+    const s = shipToOf({
+      Id: "1",
+      ShipTo: { value: "5", name: "Acme Trucking" },
+      ShipAddr: { Line1: "Acme Trucking", Line2: "1200 N Larkin Ave", City: "Joliet", CountrySubDivisionCode: "il", PostalCode: "604351234" },
+    });
+    expect(s).toEqual({ name: "Acme Trucking", street: "1200 N Larkin Ave", street2: "", city: "Joliet", state: "IL", zip: "60435-1234", country: "US" });
+  });
+
+  it("splits a free-text address ending in City, ST ZIP and a country", () => {
+    const s = shipToOf({ Id: "1", ShipAddr: { Line1: "Bob's RV", Line2: "PO Box 55", Line3: "Dock 2", Line4: "Elkhart, IN 46514", Line5: "USA" } });
+    expect(s).toEqual({ name: "Bob's RV", street: "PO Box 55", street2: "Dock 2", city: "Elkhart", state: "IN", zip: "46514", country: "US" });
+    expect(formatShipTo(s!)).toBe("Bob's RV, PO Box 55, Dock 2, Elkhart, IN 46514");
+  });
+
+  it("returns null when the PO has no shipping address", () => {
+    expect(shipToOf({ Id: "1" })).toBeNull();
+    expect(shipToOf({ Id: "1", ShipAddr: {} })).toBeNull();
+  });
+
+  it("leaves the ship-to out of the fingerprint", () => {
+    const line = { DetailType: "ItemBasedExpenseLineDetail", ItemBasedExpenseLineDetail: { ItemRef: { value: "A", name: "A" }, Qty: 1 } };
+    const a = planPo({ Id: "1", DocNumber: "1", TxnDate: "2026-12-01", Line: [line] });
+    const b = planPo({ Id: "1", DocNumber: "1", TxnDate: "2026-12-01", Line: [line], ShipAddr: { Line1: "9 Elm St", Line2: "Joliet, IL 60435" } });
+    expect(b.shipTo?.city).toBe("Joliet");
+    expect(b.hash).toBe(a.hash);
   });
 });

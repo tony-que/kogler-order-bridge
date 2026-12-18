@@ -3,7 +3,7 @@ import { prisma } from "@/lib/db";
 import { audit } from "@/lib/audit";
 import { QboApiError, QboClient } from "@/lib/qbo/client";
 import { getAccessToken } from "@/lib/qbo/connection";
-import type { QboPurchaseOrder } from "@/lib/qbo/purchase-orders";
+import { formatShipTo, type QboPurchaseOrder, type ShipTo } from "@/lib/qbo/purchase-orders";
 import { getOdooConfig, OdooClient, OdooError } from "@/lib/odoo/client";
 import { planPo, productIssues, productsBySku, skuKey, vendorMatches, type OdooProduct, type PlannedPo } from "./plan";
 import { getSettings } from "./settings";
@@ -23,6 +23,12 @@ import { getSettings } from "./settings";
 //
 // Safe to repeat: before creating an order it looks for one with the same
 // customer reference and customer, so a lost response never doubles an order.
+//
+// Delivery address: when the PO ships to someone other than Kogler Inc (a
+// drop-ship to the end customer), the order's Delivery Address is that
+// customer, kept as a "Delivery address" contact under Kogler Inc (found by
+// name, street and ZIP, created the first time). A PO with no ship-to, or one
+// that ships to Kogler Inc's own address, delivers to Kogler Inc as before.
 
 /** A run still "running" after this long died without finishing. */
 export const ABANDONED_AFTER_MS = 10 * 60 * 1000;
@@ -48,6 +54,55 @@ interface OdooOrder {
   state: string;
   amount_untaxed: number;
 }
+interface OdooCustomer {
+  id: number;
+  name: string;
+  street: string | false;
+  zip: string | false;
+}
+
+const squash = (s: string | false | null | undefined) => (s || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+
+/** True when the ship-to is Kogler Inc itself: its name, or its street and ZIP. */
+export function shipsToCustomer(ship: ShipTo, customer: OdooCustomer | undefined): boolean {
+  if (!customer) return false;
+  const name = squash(ship.name);
+  if (name && name === squash(customer.name)) return true;
+  return !!ship.street && squash(ship.street) === squash(customer.street) && squash(ship.zip).slice(0, 5) === squash(customer.zip).slice(0, 5);
+}
+
+/** Finds the ship-to among Kogler Inc's delivery addresses in Odoo, or creates it there. */
+async function deliveryAddressId(odoo: OdooClient, parentId: number, ship: ShipTo, cache: Map<string, number | false>): Promise<number> {
+  const [found] = await odoo.searchRead<{ id: number }>(
+    "res.partner",
+    [["parent_id", "=", parentId], ["type", "=", "delivery"], ["name", "=", ship.name], ["street", "=", ship.street || false], ["zip", "=", ship.zip || false]],
+    ["id"],
+    { limit: 1 },
+  );
+  if (found) return found.id;
+
+  const lookup = async (key: string, model: string, domain: unknown[]) => {
+    if (!cache.has(key)) {
+      const [row] = await odoo.searchRead<{ id: number }>(model, domain, ["id"], { limit: 1 });
+      cache.set(key, row?.id ?? false);
+    }
+    return cache.get(key)!;
+  };
+  const countryId = await lookup(`country:${ship.country}`, "res.country", ship.country.length === 2 ? [["code", "=", ship.country]] : [["name", "ilike", ship.country]]);
+  const stateId = countryId && ship.state ? await lookup(`state:${countryId}:${ship.state}`, "res.country.state", [["code", "=", ship.state], ["country_id", "=", countryId]]) : false;
+  return odoo.create("res.partner", {
+    parent_id: parentId,
+    type: "delivery",
+    name: ship.name,
+    street: ship.street || false,
+    street2: ship.street2 || false,
+    city: ship.city || false,
+    zip: ship.zip || false,
+    country_id: countryId,
+    state_id: stateId,
+  });
+}
+
 interface OdooOrderLine {
   product_id: [number, string] | false;
   price_unit: number;
@@ -83,6 +138,9 @@ export async function runBridge(opts: RunOptions): Promise<RunResult> {
     if (!settings.odooPartnerId) throw new Error("Choose the Kogler Inc customer in Odoo on the admin page first.");
     const partnerId = settings.odooPartnerId;
     const odoo = new OdooClient(getOdooConfig(), { fetchImpl: opts.odooFetch, sleep: opts.sleep });
+    // Kogler Inc's own name and address, to tell a drop-ship from an order shipped to Kogler Inc.
+    const [customer] = await odoo.searchRead<OdooCustomer>("res.partner", [["id", "=", partnerId]], ["id", "name", "street", "zip"], { limit: 1 });
+    const placeCache = new Map<string, number | false>();
 
     // 1. Kogler Inc's POs from the start date on (all vendors, so a deleted PO can be told apart).
     const conn = await getAccessToken({ fetchImpl: opts.qboFetch, now });
@@ -161,6 +219,8 @@ export async function runBridge(opts: RunOptions): Promise<RunResult> {
     // 4. Enter (or preview) each PO.
     for (const plan of todo) {
       const issues = [...plan.issues, ...productIssues(plan.lines, bySku)];
+      const ship = plan.shipTo && !shipsToCustomer(plan.shipTo, customer) ? plan.shipTo : null;
+      plan.notes.push(ship ? `Delivers to ${formatShipTo(ship)}.` : `Delivers to ${customer?.name ?? "Kogler Inc"} (the PO ${plan.shipTo ? "ships to Kogler Inc" : "has no ship-to"}).`);
       const product = (sku: string) => (bySku.get(skuKey(sku)) ?? [])[0];
       const lines = plan.lines.map((l) => ({ ...l, odooPrice: product(l.sku)?.lst_price ?? null, odooName: product(l.sku)?.display_name ?? null }));
       const base = {
@@ -215,6 +275,7 @@ export async function runBridge(opts: RunOptions): Promise<RunResult> {
             order_line: plan.lines.map((l) => [0, 0, { product_id: product(l.sku)!.id, product_uom_qty: l.qty }]),
           };
           if (plan.expectedDate) vals.commitment_date = `${plan.expectedDate} 12:00:00`;
+          if (ship) vals.partner_shipping_id = await deliveryAddressId(odoo, partnerId, ship, placeCache);
           const id = await odoo.create("sale.order", vals);
           created = true;
           [order] = await odoo.searchRead<OdooOrder>("sale.order", [["id", "=", id]], ["id", "name", "state", "amount_untaxed"]);

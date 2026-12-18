@@ -81,7 +81,8 @@ describe("order bridge", () => {
     expect((await order("1003")).issues).toEqual(["KG-999: no product with this Internal Reference in Odoo."]);
     expect(await prisma.bridgeOrder.count()).toBe(2); // other vendor and pre-start POs are left alone
     expect(odoo.orders).toHaveLength(0);
-    expect(odoo.calls.filter((c) => c !== "product.product.search_read")).toEqual([]);
+    expect(odoo.calls.filter((c) => !c.endsWith(".search_read"))).toEqual([]); // reads only
+    expect(a.notes).toContain("Delivers to Kogler Inc (the PO has no ship-to).");
   });
 
   it("live: enters and confirms each PO once, at Odoo's prices, noting differences", async () => {
@@ -92,7 +93,8 @@ describe("order bridge", () => {
     const a = await order("1001");
     expect(a).toMatchObject({ status: "confirmed", odooOrderName: odoo.orders[0].name, issues: [] });
     expect(Number(a.odooTotal)).toBe(80);
-    expect(a.notes).toEqual(["KG-200: PO price $7.00, Odoo price $7.50."]);
+    expect(a.notes).toEqual(["Delivers to Kogler Inc (the PO has no ship-to).", "KG-200: PO price $7.00, Odoo price $7.50."]);
+    expect(odoo.orders[0].partner_shipping_id).toBeUndefined(); // Odoo uses Kogler Inc's own address
     expect((await order("1003")).status).toBe("needs_attention");
 
     // Again: nothing new is entered.
@@ -104,6 +106,28 @@ describe("order bridge", () => {
     odoo.addProduct("KG-999", 9);
     expect(await run()).toMatchObject({ ordersCreated: 1, needsAttention: 0 });
     expect((await order("1003")).status).toBe("confirmed");
+  });
+
+  it("delivers drop-ship POs to the end customer, reusing the delivery address", async () => {
+    await setMode("live");
+    odoo.partners[0] = { ...odoo.partners[0], street: "1 Kogler Way", zip: "60446" };
+    const acme = { ShipTo: { value: "c5", name: "Acme Trucking" }, ShipAddr: { Line1: "Acme Trucking", Line2: "1200 N Larkin Ave", Line3: "Joliet, IL 60435" } };
+    qbo.putPo(po("5", "1005", "2026-12-04", [["KG-100", 2, 5]], acme));
+    qbo.putPo(po("6", "1006", "2026-12-04", [["KG-100", 3, 5]], acme));
+    // QuickBooks fills in Kogler Inc's own address when no ship-to is chosen.
+    qbo.putPo(po("7", "1007", "2026-12-04", [["KG-100", 1, 5]], { ShipAddr: { Line1: "1 Kogler Way", City: "Romeoville", CountrySubDivisionCode: "IL", PostalCode: "60446-1234" } }));
+
+    expect(await run()).toMatchObject({ status: "succeeded", ordersCreated: 4 });
+    const delivery = odoo.partners.filter((p) => p.type === "delivery");
+    expect(delivery).toHaveLength(1); // created once, then reused
+    expect(delivery[0]).toMatchObject({ parent_id: 7, name: "Acme Trucking", street: "1200 N Larkin Ave", city: "Joliet", zip: "60435", state_id: 14, country_id: 233 });
+    const so = (ref: string) => odoo.orders.find((o) => o.client_order_ref === ref)!;
+    expect(so("1005").partner_shipping_id).toBe(delivery[0].id);
+    expect(so("1006").partner_shipping_id).toBe(delivery[0].id);
+    expect(so("1005").partner_id).toEqual([7, "Kogler Inc"]); // still billed to Kogler Inc
+    expect(so("1007").partner_shipping_id).toBeUndefined();
+    expect((await order("1005")).notes).toContain("Delivers to Acme Trucking, 1200 N Larkin Ave, Joliet, IL 60435.");
+    expect((await order("1007")).notes).toContain("Delivers to Kogler Inc (the PO ships to Kogler Inc).");
   });
 
   it("uses an order already in Odoo for the PO instead of entering it twice", async () => {

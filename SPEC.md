@@ -17,6 +17,13 @@ in by hand.
      must equal an Odoo product's **Internal Reference** (`default_code`).
      Category (account) lines are not sent; they're noted.
    - **Customer:** the Odoo company chosen on the admin page (Kogler Inc).
+   - **Delivery address** (`partner_shipping_id`): the PO's ship-to (QuickBooks
+     `ShipTo` / `ShipAddr`), when it's someone other than Kogler Inc. It's kept
+     in Odoo as a "Delivery address" contact under Kogler Inc, found by name,
+     street and ZIP and created the first time. A PO with no ship-to, or one
+     that ships to Kogler Inc's own name or street and ZIP, delivers to Kogler
+     Inc. The order log notes where each order delivers. The ship-to isn't part
+     of the change fingerprint, so changing it after confirmation isn't flagged.
    - **Customer reference** (`client_order_ref`): the PO number. **Source
      document** (`origin`): "Kogler Inc PO <number>".
    - **Delivery date** (`commitment_date`): the PO's expected date, read from a

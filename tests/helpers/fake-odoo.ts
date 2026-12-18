@@ -10,6 +10,11 @@ export class FakeOdoo {
   partners: Row[] = [{ id: 7, display_name: "Kogler Inc", name: "Kogler Inc", email: "ap@koglerinc.example", parent_id: false }];
   orders: Row[] = [];
   lines: Row[] = [];
+  countries: Row[] = [{ id: 233, code: "US", name: "United States" }];
+  states: Row[] = [
+    { id: 14, code: "IL", name: "Illinois", country_id: [233, "United States"] },
+    { id: 15, code: "IN", name: "Indiana", country_id: [233, "United States"] },
+  ];
   company = { id: 1, name: "Kogler Industries" };
   /** Every call as "model.method", for assertions. */
   calls: string[] = [];
@@ -51,7 +56,15 @@ export class FakeOdoo {
   }
 
   private table(model: string): Row[] {
-    const t = { "product.product": this.products, "res.partner": this.partners, "sale.order": this.orders, "sale.order.line": this.lines, "res.company": [this.company] }[model];
+    const t = {
+      "product.product": this.products,
+      "res.partner": this.partners,
+      "res.country": this.countries,
+      "res.country.state": this.states,
+      "sale.order": this.orders,
+      "sale.order.line": this.lines,
+      "res.company": [this.company],
+    }[model];
     if (!t) throw new Error(`FakeOdoo: unknown model ${model}`);
     return t as Row[];
   }
@@ -71,6 +84,14 @@ export class FakeOdoo {
       let rows = this.table(model).filter((r) => this.match(r, body.domain ?? []));
       if (body.limit) rows = rows.slice(0, body.limit);
       return json(rows.map((r) => Object.fromEntries(["id", ...(body.fields ?? Object.keys(r))].map((f) => [f, r[f] ?? false]))));
+    }
+    if (model === "res.partner" && method === "create") {
+      const ids = (body.vals_list ?? []).map((vals) => {
+        const id = this.nextId++;
+        this.partners.push({ ...vals, id, display_name: `Kogler Inc, ${String(vals.name)}` });
+        return id;
+      });
+      return json(ids);
     }
     if (model === "sale.order" && method === "create") {
       if (this.failCreate) {

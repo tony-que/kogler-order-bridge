@@ -7,6 +7,7 @@ import { getSettings } from "@/lib/bridge/settings";
 import { AllowList } from "./allow-list";
 import { QboPanel } from "./qbo-panel";
 import { CustomerPicker, OdooPanel, SettingsForm } from "./bridge-panels";
+import { DeliveryFixPanel } from "./delivery-fix-panel";
 
 const QBO_FLASH: Record<string, { ok: boolean; message: string }> = {
   connected: { ok: true, message: "QuickBooks connected." },
@@ -56,6 +57,20 @@ export default async function AdminPage({ searchParams }: { searchParams: Promis
           <p className="text-sm opacity-70">Set up Odoo first.</p>
         )}
       </section>
+
+      {odoo && settings.odooPartnerId && (
+        <section aria-labelledby="delivery-fix-heading" className="flex flex-col gap-2">
+          <h2 id="delivery-fix-heading" className="text-lg font-semibold">
+            Fix delivery addresses on orders already entered
+          </h2>
+          <p className="text-sm opacity-70">
+            Orders entered before the bridge read PO ship-tos deliver to Kogler Inc&apos;s own address. Preview lists those whose PO ships to an end
+            customer. Fix them sets that customer as the Delivery Address on the sales order and its open delivery orders. Orders already shipped, or
+            already delivering somewhere else, are left alone.
+          </p>
+          <DeliveryFixPanel />
+        </section>
+      )}
 
       <section aria-labelledby="qbo-heading" className="flex flex-col gap-2">
         <h2 id="qbo-heading" className="text-lg font-semibold">

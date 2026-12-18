@@ -35,6 +35,18 @@ in by hand.
    **Live:** look for an Odoo order with this customer reference and customer;
    create one if there's none; confirm it (`action_confirm`).
 
+## Fixing orders entered before ship-tos were read
+
+Admin page → **Fix delivery addresses on orders already entered**. **Preview**
+re-reads each entered order's PO from QuickBooks and lists the orders that still
+deliver to Kogler Inc although the PO ships to an end customer; it changes
+nothing. **Fix them** sets that customer (found or created as a delivery address
+under Kogler Inc) as the Delivery Address on the sales order and on its delivery
+orders that aren't done or cancelled. Orders whose deliveries are all done are
+listed as shipped and left alone; orders already delivering somewhere else
+(fixed by hand) are left alone. Each change is noted on the order and in the
+audit log. It won't run while a bridge run is in progress, and is safe to repeat.
+
 ## Safeguards
 
 - **No duplicates.** An order is looked up by PO number before one is created,

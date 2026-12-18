@@ -20,6 +20,8 @@ export type AuditAction =
   | "bridge_settings_changed"
   | "bridge_order_handled"
   | "bridge_order_ignored"
+  | "delivery_address_fixed"
+  | "delivery_addresses_fixed"
   | "odoo_tested";
 
 export const AUDIT_RETENTION_DAYS = 90;

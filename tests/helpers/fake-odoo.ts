@@ -10,6 +10,7 @@ export class FakeOdoo {
   partners: Row[] = [{ id: 7, display_name: "Kogler Inc", name: "Kogler Inc", email: "ap@koglerinc.example", parent_id: false }];
   orders: Row[] = [];
   lines: Row[] = [];
+  pickings: Row[] = [];
   countries: Row[] = [{ id: 233, code: "US", name: "United States" }];
   states: Row[] = [
     { id: 14, code: "IL", name: "Illinois", country_id: [233, "United States"] },
@@ -30,10 +31,32 @@ export class FakeOdoo {
   }
 
   /** An order keyed in by hand (or left over from a lost response). */
-  addOrder(ref: string, state = "draft", partnerId = 7) {
-    const o = { id: this.nextId++, name: `S${String(this.nextId).padStart(5, "0")}`, client_order_ref: ref, partner_id: [partnerId, "Kogler Inc"], state, amount_untaxed: 0 };
+  addOrder(ref: string, state = "draft", partnerId = 7, extra: Partial<Row> = {}) {
+    const o = {
+      id: this.nextId++,
+      name: `S${String(this.nextId).padStart(5, "0")}`,
+      client_order_ref: ref,
+      partner_id: [partnerId, "Kogler Inc"],
+      partner_shipping_id: [partnerId, "Kogler Inc"],
+      picking_ids: [] as number[],
+      state,
+      amount_untaxed: 0,
+      ...extra,
+    };
     this.orders.push(o);
     return o;
+  }
+
+  /** A delivery order for a sales order. */
+  addPicking(order: Row, state = "assigned") {
+    const p = { id: this.nextId++, name: `WH/OUT/${String(this.nextId).padStart(5, "0")}`, state, partner_id: order.partner_shipping_id, sale_id: [order.id, order.name] };
+    this.pickings.push(p);
+    (order.picking_ids as number[]).push(p.id);
+    return p;
+  }
+
+  private nameOf(id: number) {
+    return String(this.partners.find((p) => p.id === id)?.display_name ?? "");
   }
 
   private match(row: Row, domain: Leaf[]): boolean {
@@ -63,6 +86,7 @@ export class FakeOdoo {
       "res.country.state": this.states,
       "sale.order": this.orders,
       "sale.order.line": this.lines,
+      "stock.picking": this.pickings,
       "res.company": [this.company],
     }[model];
     if (!t) throw new Error(`FakeOdoo: unknown model ${model}`);
@@ -84,6 +108,17 @@ export class FakeOdoo {
       let rows = this.table(model).filter((r) => this.match(r, body.domain ?? []));
       if (body.limit) rows = rows.slice(0, body.limit);
       return json(rows.map((r) => Object.fromEntries(["id", ...(body.fields ?? Object.keys(r))].map((f) => [f, r[f] ?? false]))));
+    }
+    if (method === "write") {
+      const rows = this.table(model).filter((r) => (body.ids ?? []).includes(r.id));
+      const vals = (body as unknown as { vals?: Record<string, unknown> }).vals ?? {};
+      for (const r of rows) {
+        for (const [k, v] of Object.entries(vals)) {
+          // Many2one fields read back as [id, name], as in Odoo.
+          r[k] = /^partner(_shipping)?_id$/.test(k) && typeof v === "number" ? [v, this.nameOf(v)] : v;
+        }
+      }
+      return json(true);
     }
     if (model === "res.partner" && method === "create") {
       const ids = (body.vals_list ?? []).map((vals) => {

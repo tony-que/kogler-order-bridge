@@ -115,6 +115,12 @@ export class OdooClient {
     return id;
   }
 
+  /** Updates records. A write, so never retried. */
+  async write(model: string, ids: number[], vals: Record<string, unknown>): Promise<void> {
+    if (ids.length === 0) return;
+    await this.call<boolean>(model, "write", { ids, vals });
+  }
+
   callOn<T = unknown>(model: string, method: string, ids: number[]): Promise<T> {
     return this.call<T>(model, method, { ids });
   }
